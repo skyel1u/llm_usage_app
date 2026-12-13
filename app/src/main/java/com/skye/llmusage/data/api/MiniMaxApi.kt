@@ -5,7 +5,6 @@ import com.skye.llmusage.data.Provider
 import com.skye.llmusage.data.Tier
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 
 /**
@@ -16,7 +15,6 @@ import okhttp3.OkHttpClient
  */
 object MiniMaxApi {
     private const val PATH = "/v1/api/openplatform/coding_plan/remains"
-    private val json = Json { ignoreUnknownKeys = true }
 
     @Serializable
     data class BaseResp(
@@ -37,7 +35,7 @@ object MiniMaxApi {
     @Serializable
     data class RemainsResponse(
         @SerialName("base_resp") val baseResp: BaseResp? = null,
-        @SerialName("model_remains") val modelRemains: List<ModelRemain> = emptyList(),
+        @SerialName("model_remains") val modelRemains: List<ModelRemain>? = null,
     )
 
     suspend fun fetch(client: OkHttpClient, provider: Provider, apiKey: String): CodingPlanUsage =
@@ -51,9 +49,7 @@ object MiniMaxApi {
         )
 
     internal fun parseResponse(body: String): CodingPlanUsage {
-        val parsed = runCatching { json.decodeFromString<RemainsResponse>(body) }
-            .getOrElse { throw UsageException("响应解析失败", it) }
-        return parse(parsed)
+        return parse(decodeResponse<RemainsResponse>(body))
     }
 
     fun parse(resp: RemainsResponse): CodingPlanUsage {
@@ -63,20 +59,25 @@ object MiniMaxApi {
         }
 
         // 只取 general(编程套餐)桶,跳过 video 等非编程模型
-        val item = resp.modelRemains.firstOrNull { it.modelName == "general" }
-            ?: return CodingPlanUsage(level = null, fiveHour = null, weekly = null)
+        val models = resp.modelRemains ?: throw UsageException("响应缺少套餐数据")
+        val item = models.firstOrNull { it.modelName == "general" }
+        if (item == null) {
+            if (models.any { it.modelName.isNullOrBlank() }) throw UsageException("响应缺少模型名称")
+            return CodingPlanUsage(level = null, fiveHour = null, weekly = null)
+        }
 
-        val fiveHour = item.intervalRemainPct?.let {
+        val fiveHour = item.intervalRemainPct.validPercentage()?.let {
             Tier(pct = (100.0 - it).toFloat(), resetMs = item.endTime?.takeIf { t -> t > 0 })
         }
         // current_weekly_status == 1 表示周限额激活;3 等其他值代表该套餐无周限,不展示
         val weekly = if (item.weeklyStatus == 1) {
-            item.weeklyRemainPct?.let {
+            item.weeklyRemainPct.validPercentage()?.let {
                 Tier(pct = (100.0 - it).toFloat(), resetMs = item.weeklyEndTime?.takeIf { t -> t > 0 })
             }
         } else {
             null
         }
+        if (fiveHour == null && weekly == null) throw UsageException("套餐用量数据无效")
         return CodingPlanUsage(level = null, fiveHour = fiveHour, weekly = weekly)
     }
 }

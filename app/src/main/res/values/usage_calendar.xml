@@ -1,0 +1,7 @@
+<resources>
+    <string name="calendar_peak">%1$s %2$s · 5 小时峰值 %3$s</string>
+    <string name="calendar_weekly">%1$s %2$s · 仅有周指标，已用 %3$s</string>
+    <string name="calendar_balance">%1$s · %2$d 次余额记录，%3$s 最新余额 %4$s</string>
+    <string name="calendar_plan_key" formatted="false">颜色深浅表示当日已采样的 5 小时峰值。空心圆表示 0%，实心圆表示仅有周指标。</string>
+    <string name="calendar_balance_key">圆点表示当天有余额记录，不能据此判断消费金额。</string>
+</resources>

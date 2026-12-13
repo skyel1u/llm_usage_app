@@ -24,13 +24,15 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -40,14 +42,10 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.skye.llmusage.data.Provider
 import com.skye.llmusage.data.ThemeMode
-import com.skye.llmusage.ui.detail.DetailScreen
-import com.skye.llmusage.ui.detail.DetailViewModel
-import com.skye.llmusage.ui.detail.TrendScreen
-import com.skye.llmusage.ui.detail.TrendViewModel
-import com.skye.llmusage.ui.edit.EditScreen
-import com.skye.llmusage.ui.edit.EditViewModel
+import com.skye.llmusage.ui.detail.DetailRoute
+import com.skye.llmusage.ui.detail.TrendRoute
+import com.skye.llmusage.ui.edit.EditRoute
 import com.skye.llmusage.ui.home.HomeScreen
 import com.skye.llmusage.ui.home.HomeViewModel
 import com.skye.llmusage.ui.settings.SettingsScreen
@@ -55,6 +53,12 @@ import com.skye.llmusage.ui.settings.SettingsViewModel
 import com.skye.llmusage.ui.theme.LlmUsageTheme
 
 class MainActivity : ComponentActivity() {
+    override fun onStart() {
+        super.onStart()
+        // 冷启动和后台恢复共用一次时效检查，切换标签页不重复触发。
+        (application as LlmUsageApp).repository.refreshAll(force = false)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
@@ -67,6 +71,13 @@ class MainActivity : ComponentActivity() {
                 themeMode = settings?.themeMode ?: ThemeMode.SYSTEM,
                 dynamicColor = settings?.dynamicColor ?: true,
             ) {
+                val lightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+                SideEffect {
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = lightSurface
+                        isAppearanceLightNavigationBars = lightSurface
+                    }
+                }
                 AppNavHost()
             }
         }
@@ -177,20 +188,7 @@ private fun NavGraphBuilder.appGraph(navController: NavHostController) {
     }
 
     composable(Routes.TREND) {
-        val vm: TrendViewModel = viewModel()
-        val accounts by vm.accounts.collectAsStateWithLifecycle()
-        val selectedId by vm.selectedAccountId.collectAsStateWithLifecycle()
-        val history by vm.history.collectAsStateWithLifecycle()
-        val refreshing by vm.refreshing.collectAsStateWithLifecycle()
-        TrendScreen(
-            accounts = accounts,
-            selectedAccountId = selectedId,
-            history = history,
-            refreshing = refreshing,
-            onSelectAccount = vm::select,
-            onRefresh = vm::refresh,
-            onEdit = { navController.navigate(Routes.edit(it)) },
-        )
+        TrendRoute(onEdit = { navController.navigate(Routes.edit(it)) })
     }
 
     composable(Routes.SETTINGS) {
@@ -206,70 +204,37 @@ private fun NavGraphBuilder.appGraph(navController: NavHostController) {
     }
 
     composable(Routes.ADD) {
-        val vm: EditViewModel = viewModel()
-        val duplicate by vm.duplicateName.collectAsStateWithLifecycle()
-        EditScreen(
-            initialAccountId = null,
-            initialName = null,
-            initialProvider = null,
-            initialKey = null,
-            duplicateName = duplicate,
-            onDismissDuplicate = vm::dismissDuplicate,
-            onConfirmDuplicate = vm::confirmDuplicate,
+        EditRoute(
+            accountId = null,
             onBack = { navController.popBackStack() },
-            onSave = { id, name, provider, apiKey ->
-                vm.save(id, name, provider, apiKey) { navController.popBackStack() }
-            },
+            onSaved = { navController.popBackStack() },
         )
     }
 
     composable(Routes.DETAIL) { backStack ->
         val accountId = backStack.arguments?.getString("accountId")?.toLongOrNull() ?: return@composable
-        val vm: DetailViewModel = viewModel()
-        val account by vm.account(accountId).collectAsStateWithLifecycle(initialValue = null)
-        val history by vm.history(accountId).collectAsStateWithLifecycle(initialValue = emptyList())
-        val refreshing by vm.refreshing.collectAsStateWithLifecycle()
-        DetailScreen(
-            account = account,
-            history = history,
-            refreshing = refreshing,
+        DetailRoute(
+            accountId = accountId,
             onBack = { navController.popBackStack() },
             onEdit = { navController.navigate(Routes.edit(it)) },
-            onDelete = {
-                vm.delete(accountId) { navController.popBackStack() }
-            },
-            onRefresh = { vm.refresh(accountId) },
         )
     }
 
     composable(Routes.EDIT) { backStack ->
         val accountId = backStack.arguments?.getString("accountId")?.toLongOrNull() ?: return@composable
-        val vm: EditViewModel = viewModel()
-        val duplicate by vm.duplicateName.collectAsStateWithLifecycle()
-        // 编辑模式需先读取账户;用仓储一次性取值
-        val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as LlmUsageApp
-        var loaded by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<Pair<String, Provider>?>(null) }
-        var loadedKey by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
-        androidx.compose.runtime.LaunchedEffect(accountId) {
-            app.repository.getAccount(accountId)?.let {
-                loaded = it.name to Provider.of(it.provider)
-                loadedKey = it.apiKey
-            }
-        }
-        loaded?.let { (name, provider) ->
-            EditScreen(
-                initialAccountId = accountId,
-                initialName = name,
-                initialProvider = provider,
-                initialKey = loadedKey,
-                duplicateName = duplicate,
-                onDismissDuplicate = vm::dismissDuplicate,
-                onConfirmDuplicate = vm::confirmDuplicate,
-                onBack = { navController.popBackStack() },
-                onSave = { id, n, p, k ->
-                    vm.save(id, n, p, k) { navController.popBackStack() }
-                },
-            )
-        }
+        EditRoute(
+            accountId = accountId,
+            onBack = { navController.popBackStack() },
+            onSaved = { savedId ->
+                if (savedId == accountId) {
+                    navController.popBackStack()
+                } else {
+                    // 新身份有独立的历史，保存后直接显示新账户的刷新结果。
+                    navController.navigate(Routes.detail(savedId)) {
+                        popUpTo(Routes.EDIT) { inclusive = true }
+                    }
+                }
+            },
+        )
     }
 }

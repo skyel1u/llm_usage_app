@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="edit_type">账户类型</string>
+    <string name="edit_provider">提供商</string>
+    <string name="edit_loading">正在读取账户…</string>
+    <string name="edit_missing">该账户已失效，无法继续编辑。</string>
+    <string name="edit_load_failed">无法读取账户，请返回后重试。</string>
+    <string name="edit_new_provider">切换提供商后将新建账户，原账户「%1$s」和历史记录会保留。</string>
+    <string name="edit_create_and_refresh">新建账户并刷新</string>
+    <string name="edit_key_change_title">更换 API Key</string>
+    <string name="edit_key_change_text">为「%1$s」更换 Key 会沿用已有历史。若改用另一个账户，请新建账户，原账户和历史记录会保留。</string>
+    <string name="edit_rotate_key">同一账户，更换 Key</string>
+    <string name="edit_create_separate">另一账户，新建账户</string>
+    <string name="edit_saving">正在保存…</string>
+    <string name="edit_refreshing">已保存，正在刷新…</string>
+    <string name="edit_save_failed">保存失败，请重试。</string>
+    <string name="edit_refresh_failed">账户已保存，未能保存刷新结果。</string>
+</resources>

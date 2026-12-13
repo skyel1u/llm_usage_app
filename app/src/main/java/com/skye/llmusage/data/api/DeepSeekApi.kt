@@ -3,13 +3,10 @@ package com.skye.llmusage.data.api
 import com.skye.llmusage.data.Balance
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 
 /** DeepSeek PAYG 余额查询:GET /user/balance (Bearer)。 */
 object DeepSeekApi {
-    private val json = Json { ignoreUnknownKeys = true }
-
     @Serializable
     data class BalanceInfo(
         val currency: String? = null,
@@ -26,23 +23,25 @@ object DeepSeekApi {
 
     suspend fun fetch(client: OkHttpClient, apiKey: String): Balance {
         val body = httpGet(client, "https://api.deepseek.com/user/balance", "Bearer $apiKey")
-        val parsed = runCatching { json.decodeFromString<BalanceResponse>(body) }
-            .getOrElse { throw UsageException("响应解析失败", it) }
-        return parse(parsed)
+        return parseResponse(body)
     }
+
+    internal fun parseResponse(body: String): Balance = parse(decodeResponse<BalanceResponse>(body))
+
+    private fun String.amount(): Double = toDoubleOrNull()?.takeIf { it.isFinite() }
+        ?: throw UsageException("余额数据无法解析")
 
     /** 优先取 CNY 条目,否则第一条;总额解析失败视为无数据 */
     fun parse(resp: BalanceResponse): Balance {
         val info = resp.balanceInfos.firstOrNull { it.currency.equals("CNY", ignoreCase = true) }
             ?: resp.balanceInfos.firstOrNull()
             ?: throw UsageException("响应中没有余额数据")
-        val total = info.totalBalance?.toDoubleOrNull()
-            ?: throw UsageException("余额数据无法解析")
+        val total = info.totalBalance?.amount() ?: throw UsageException("响应缺少余额总额")
         return Balance(
             currency = info.currency,
             total = total,
-            granted = info.grantedBalance?.toDoubleOrNull() ?: 0.0,
-            toppedUp = info.toppedUpBalance?.toDoubleOrNull() ?: 0.0,
+            granted = info.grantedBalance?.amount() ?: 0.0,
+            toppedUp = info.toppedUpBalance?.amount() ?: 0.0,
             available = resp.isAvailable ?: true,
         )
     }

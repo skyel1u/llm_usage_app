@@ -14,6 +14,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.skye.llmusage.data.ThemeMode
@@ -76,10 +77,22 @@ private val ExpressiveShapes = Shapes(
 
 /** 阈值色:<70 主题色 / ≥70 橙 / ≥90 红 */
 @Composable
-fun tierColor(pct: Float): Color = when {
-    pct >= 90f -> RedAlert
-    pct >= 70f -> OrangeWarn
-    else -> MaterialTheme.colorScheme.primary
+fun tierColor(pct: Float): Color = tierColor(pct, MaterialTheme.colorScheme.primary)
+
+private fun tierColor(pct: Float, primary: Color, darkInk: Boolean = false): Color = when {
+    pct >= 90f -> if (darkInk) Color(0xFFB3261E) else RedAlert
+    pct >= 70f -> if (darkInk) Color(0xFF934B00) else OrangeWarn
+    else -> primary
+}
+
+/** 文字直接按卡片背景选色，避免动态色板或明暗主题切换降低小字对比度。 */
+internal fun tierTextColor(pct: Float, primary: Color, background: Color): Color {
+    val bg = background.luminance() + 0.05f
+    val darkInk = bg >= 4.5f * 0.05f
+    val text = tierColor(pct, primary, darkInk)
+    val fg = text.luminance() + 0.05f
+    if (maxOf(bg, fg) >= 4.5f * minOf(bg, fg)) return text
+    return if (darkInk) Color.Black else Color.White
 }
 
 @Composable

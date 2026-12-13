@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="detail_account_missing">找不到这个账户，可能已被删除。</string>
+    <string name="detail_account_site_fmt">%1$s · 本地编号 %2$d</string>
+    <string name="trend_account_chip_fmt">#%1$d · %2$s</string>
+    <string name="detail_delete_fmt">将删除「%1$s」及其全部 %2$d 条快照。此操作无法撤销。</string>
+    <string name="history_success_fmt">上次刷新成功 · %1$s</string>
+    <string name="history_first_failure_fmt">尚未成功获取数据。刷新失败，%1$s</string>
+    <string name="history_failure_fmt">刷新失败，%1$s</string>
+    <string name="history_retry">重试</string>
+    <string name="history_refreshing">正在刷新…</string>
+    <string name="history_get_sample">点按右上角的刷新按钮，获取第一条记录。</string>
+    <string name="history_heatmap_plan">每日 5 小时用量峰值（仅统计已采样数据）</string>
+    <string name="history_heatmap_balance">余额记录日历</string>
+    <string name="history_currency_unknown">币种未知</string>
+    <string name="history_currency_title_fmt">%1$s · %2$s</string>
+</resources>

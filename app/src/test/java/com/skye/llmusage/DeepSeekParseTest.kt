@@ -4,10 +4,31 @@ import com.skye.llmusage.data.api.DeepSeekApi
 import com.skye.llmusage.data.api.UsageException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DeepSeekParseTest {
+
+    @Test
+    fun `usd balance keeps currency and accepts a finite negative total`() {
+        val balance = DeepSeekApi.parseResponse("""{"balance_infos":[{"currency":"USD","total_balance":"-0.5"}]}""")
+        assertEquals("USD", balance.currency)
+        assertEquals(-0.5, balance.total, 0.0)
+    }
+
+    @Test
+    fun `missing totals and nonfinite amounts fail before persistence`() {
+        for (body in listOf(
+            "{}",
+            """{"balance_infos":[{"currency":"USD"}]}""",
+            """{"balance_infos":[{"total_balance":"NaN"}]}""",
+            """{"balance_infos":[{"total_balance":"0","granted_balance":"-Infinity"}]}""",
+            """{"balance_infos":[{"total_balance":"1","topped_up_balance":"1e400"}]}""",
+        )) {
+            assertThrows(UsageException::class.java) { DeepSeekApi.parseResponse(body) }
+        }
+    }
 
     @Test
     fun `parses cny balance with breakdown`() {

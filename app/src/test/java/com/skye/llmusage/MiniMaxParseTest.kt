@@ -6,10 +6,37 @@ import com.skye.llmusage.data.api.MiniMaxApi.RemainsResponse
 import com.skye.llmusage.data.api.UsageException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.fail
 import org.junit.Test
 
 class MiniMaxParseTest {
+
+    @Test
+    fun `missing response data and broken general bucket differ from unsupported models`() {
+        for (body in listOf("{}", """{"model_remains":[{}]}""", """{"model_remains":[{"model_name":"general"}]}""")) {
+            assertThrows(UsageException::class.java) { MiniMaxApi.parseResponse(body) }
+        }
+        val empty = MiniMaxApi.parseResponse("""{"model_remains":[{"model_name":"video"}]}""")
+        assertNull(empty.fiveHour)
+        assertNull(empty.weekly)
+    }
+
+    @Test
+    fun `invalid remainder does not overwrite a valid sibling tier`() {
+        for (pct in listOf("null", "-1", "100.1", "NaN", "1e400")) {
+            fun parse(interval: String, week: String) = MiniMaxApi.parseResponse(
+                """{"model_remains":[{"model_name":"general","current_weekly_status":1,
+                    "current_interval_remaining_percent":$interval,"current_weekly_remaining_percent":$week}]}""",
+            )
+            val weekly = parse(pct, "100")
+            assertNull(weekly.fiveHour)
+            assertEquals(0f, weekly.weekly?.pct)
+            val fiveHour = parse("0", pct)
+            assertEquals(100f, fiveHour.fiveHour?.pct)
+            assertNull(fiveHour.weekly)
+        }
+    }
 
     @Test
     fun `general bucket two tiers from remaining percent`() {

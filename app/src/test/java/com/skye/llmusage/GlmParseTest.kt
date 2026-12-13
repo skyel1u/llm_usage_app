@@ -3,12 +3,38 @@ package com.skye.llmusage
 import com.skye.llmusage.data.api.GlmApi
 import com.skye.llmusage.data.api.GlmApi.LimitItem
 import com.skye.llmusage.data.api.GlmApi.QuotaData
+import com.skye.llmusage.data.api.UsageException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class GlmParseTest {
+
+    @Test
+    fun `missing limits and broken token tiers are not empty plans`() {
+        for (body in listOf("{}", """{"data":{}}""", """{"data":{"limits":[{"type":"CREDIT_LIMIT"}]}}""")) {
+            assertThrows(UsageException::class.java) { GlmApi.parseResponse(body) }
+        }
+        val empty = GlmApi.parseResponse("""{"data":{"limits":[]}}""")
+        assertNull(empty.fiveHour)
+        assertNull(empty.weekly)
+    }
+
+    @Test
+    fun `invalid five hour readings leave a real weekly zero intact`() {
+        for (pct in listOf("null", "-1", "100.000001", "1e400", "NaN")) {
+            val usage = GlmApi.parseResponse(
+                """{"data":{"limits":[
+                    {"type":"CREDIT_LIMIT","unit":3,"percentage":$pct},
+                    {"type":"TOKENS_LIMIT","unit":6,"percentage":0}
+                ]}}""",
+            )
+            assertNull(usage.fiveHour)
+            assertEquals(0f, usage.weekly?.pct)
+        }
+    }
 
     @Test
     fun `unit 3 maps to five-hour and unit 6 maps to weekly`() {

@@ -17,6 +17,7 @@ data class HomeUiState(
     val accounts: List<AccountUi> = emptyList(),
     val refreshing: Boolean = false,
     val failedCount: Int = 0,
+    val loading: Boolean = false,
 )
 
 class HomeViewModel(app: Application) : AndroidViewModel(app) {
@@ -31,25 +32,24 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 refreshing = isRefreshing,
                 failedCount = accounts.count { it.lastError != null },
             )
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
-
-    init {
-        // 打开应用自动刷新过期数据(force=false:3 分钟内成功过的账户直接跳过);
-        // 静默进行,不驱动刷新指示器,不打扰手动刷新
-        viewModelScope.launch { repo.refreshAll(force = false).join() }
-    }
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0),
+            HomeUiState(loading = true),
+        )
 
     /**
      * 手动刷新(顶栏按钮 / 下拉)。
      * 重入保护:按钮 disabled 只挡住按钮,下拉刷新仍可能再次触发。
      */
     fun refresh() {
-        if (refreshing.value) return
+        if (state.value.loading || !refreshing.compareAndSet(false, true)) return
         viewModelScope.launch {
-            refreshing.value = true
-            // join:等 refreshAll(含全部子任务)真正结束再收起指示器
-            repo.refreshAll(force = true).join()
-            refreshing.value = false
+            try {
+                repo.refreshAll(force = true).join()
+            } finally {
+                refreshing.value = false
+            }
         }
     }
 }

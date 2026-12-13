@@ -7,7 +7,7 @@
     <string name="edit_account">编辑账户</string>
 
     <string name="empty_title">还没有账户</string>
-    <string name="empty_subtitle">添加 GLM、Kimi、MiniMax Coding Plan 或 DeepSeek 账户,在这里查看用量与余额</string>
+    <string name="empty_subtitle">添加 GLM、Kimi、MiniMax 或 DeepSeek 账户，查看用量与余额</string>
 
     <string name="type_coding_plan">Coding Plan</string>
     <string name="type_payg">PAYG</string>
@@ -22,6 +22,7 @@
 
     <string name="updated_fmt">%1$s更新</string>
     <string name="never_refreshed">尚未刷新</string>
+    <string name="no_successful_refresh">尚未成功刷新</string>
 
     <string name="field_name">名称</string>
     <string name="field_name_support">留空则使用提供商名称</string>
@@ -33,14 +34,13 @@
 
     <string name="detail_title">账户详情</string>
     <string name="history_title">用量趋势</string>
-    <string name="history_empty">保存后多刷新几次,即可生成趋势曲线</string>
+    <string name="history_empty">刷新获取第一条记录，获得两条记录后即可查看趋势。</string>
     <string name="snapshot_count_fmt">已记录 %1$d 次快照</string>
     <string name="legend_five_hour">5 小时</string>
     <string name="legend_weekly">本周</string>
 
     <string name="delete_account">删除账户</string>
-    <string name="delete_confirm_title">删除账户?</string>
-    <string name="delete_confirm_text">将同时删除该账户的全部历史记录,此操作不可撤销。</string>
+    <string name="delete_confirm_title">删除账户？</string>
     <string name="delete">删除</string>
     <string name="cancel">取消</string>
 
@@ -63,10 +63,8 @@
     <string name="trend_empty_title">还没有趋势数据</string>
     <string name="trend_empty_subtitle">添加账户并刷新后,即可在这里查看用量趋势</string>
     <string name="balance_history_title">余额</string>
-    <string name="heatmap_title">用量日历</string>
     <string name="heatmap_legend_less">少</string>
     <string name="heatmap_legend_more">多</string>
-    <string name="heatmap_day_pct_fmt">%1$s · 峰值 %2$d%%</string>
     <string name="heatmap_day_snapshots_fmt">%1$s · %2$d 次快照</string>
     <string name="heatmap_day_empty">%1$s · 无记录</string>
 
@@ -79,5 +77,5 @@
     <string name="duplicate_key_text">该 API Key 已被账户「%1$s」使用,仍要保存吗?</string>
     <string name="save_anyway">仍要保存</string>
     <string name="settings_dynamic_color">动态取色</string>
-    <string name="settings_dynamic_color_desc">Android 12+ 跟随系统壁纸配色,关闭后使用内置色板</string>
+    <string name="settings_dynamic_color_desc">跟随系统壁纸配色，关闭后使用内置色板</string>
 </resources>

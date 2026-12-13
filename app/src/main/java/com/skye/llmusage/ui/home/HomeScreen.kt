@@ -15,7 +15,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,7 +30,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.rounded.Bolt
@@ -37,6 +41,7 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -58,12 +63,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.skye.llmusage.R
 import com.skye.llmusage.data.AccountType
 import com.skye.llmusage.data.AccountUi
+import com.skye.llmusage.data.Balance
 import com.skye.llmusage.ui.FiveHourRing
 import com.skye.llmusage.ui.RefreshIcon
 import com.skye.llmusage.ui.WeeklyBar
@@ -80,12 +93,20 @@ fun HomeScreen(
     onOpenAccount: (Long) -> Unit,
     onAddAccount: () -> Unit,
 ) {
+    val configuration = LocalConfiguration.current
+    val compact = configuration.screenHeightDp < 480 || configuration.screenWidthDp < 360 ||
+        LocalDensity.current.fontScale >= 1.5f
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.home_title)) },
                 actions = {
-                    IconButton(onClick = onRefresh, enabled = !state.refreshing) {
+                    if (compact && state.accounts.isNotEmpty()) {
+                        IconButton(onClick = onAddAccount) {
+                            Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.add_account))
+                        }
+                    }
+                    IconButton(onClick = onRefresh, enabled = !state.loading && !state.refreshing) {
                         RefreshIcon(spinning = state.refreshing)
                     }
                 },
@@ -93,7 +114,7 @@ fun HomeScreen(
         },
         floatingActionButton = {
             AnimatedVisibility(
-                visible = state.accounts.isNotEmpty(),
+                visible = !compact && state.accounts.isNotEmpty(),
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut() + slideOutVertically { it / 2 },
             ) {
@@ -105,6 +126,12 @@ fun HomeScreen(
             }
         },
     ) { padding ->
+        if (state.loading) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            return@Scaffold
+        }
         PullToRefreshBox(
             isRefreshing = state.refreshing,
             onRefresh = onRefresh,
@@ -125,7 +152,7 @@ fun HomeScreen(
                     LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(
-                            start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp,
+                            start = 16.dp, end = 16.dp, top = 4.dp, bottom = if (compact) 16.dp else 96.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize(),
@@ -162,7 +189,8 @@ private fun EmptyState(onAdd: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(32.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -188,6 +216,7 @@ private fun EmptyState(onAdd: () -> Unit) {
         Spacer(Modifier.height(6.dp))
         Text(
             stringResource(R.string.empty_subtitle),
+            textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -227,15 +256,38 @@ private fun RefreshFailedNotice(count: Int, modifier: Modifier = Modifier) {
     }
 }
 
+/** 每张可见卡片共用一个时钟，恢复前台立即校时，到达重置点时无需等下一次轮询。 */
 @Composable
-fun AccountCard(account: AccountUi, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(account.id) {
-        while (true) {
-            nowMs = System.currentTimeMillis()
-            delay(60_000)
+private fun rememberAccountTime(account: AccountUi): Long {
+    val owner = LocalLifecycleOwner.current
+    val fiveHour = account.fiveHour?.resetMs
+    val weekly = account.weekly?.resetMs
+    val sampled = account.lastRefreshMs
+    var nowMs by remember(account.id, sampled) { mutableLongStateOf(System.currentTimeMillis()) }
+    if (sampled != null || fiveHour != null || weekly != null) {
+        LaunchedEffect(owner, sampled, fiveHour, weekly) {
+            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    val now = System.currentTimeMillis()
+                    nowMs = now
+                    var waitMs = 60_000L
+                    if (sampled != null && now >= sampled) {
+                        val elapsed = now - sampled
+                        waitMs = if (elapsed < 45_000) 45_000 - elapsed else 60_000 - elapsed % 60_000
+                    }
+                    if (fiveHour != null && fiveHour > now) waitMs = minOf(waitMs, fiveHour - now, 30_000L)
+                    if (weekly != null && weekly > now) waitMs = minOf(waitMs, weekly - now, 30_000L)
+                    delay(waitMs)
+                }
+            }
         }
     }
+    return nowMs
+}
+
+@Composable
+fun AccountCard(account: AccountUi, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val nowMs = rememberAccountTime(account)
     // 同一 interactionSource 驱动涟漪与 Expressive 弹簧缩放
     val interactionSource = remember { MutableInteractionSource() }
     // 刷新后错误提示/数据块的增删会引起高度变化,用尺寸动画避免生硬跳变
@@ -247,34 +299,33 @@ fun AccountCard(account: AccountUi, onClick: () -> Unit, modifier: Modifier = Mo
                 .animateContentSize(spring(dampingRatio = 0.9f, stiffness = 300f)),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // 头部:名称 + 类型徽章
-            Row(
+            // 头部:名称和类型徽章放不下时，徽章另起一行。
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                val (icon, label) = when (account.type) {
-                    AccountType.CODING_PLAN -> Icons.Rounded.Bolt to "Coding Plan"
-                    AccountType.PAYG -> Icons.Rounded.Savings to "PAYG"
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (account.type == AccountType.CODING_PLAN) Icons.Rounded.Bolt else Icons.Rounded.Savings,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        account.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    account.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
                     Text(
-                        label,
+                        account.type.label,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -307,8 +358,8 @@ fun AccountCard(account: AccountUi, onClick: () -> Unit, modifier: Modifier = Mo
                     )
                     val fiveHour = account.fiveHour
                     val weekly = account.weekly
-                    if (fiveHour != null) FiveHourRing(fiveHour)
-                    if (weekly != null) WeeklyBar(weekly)
+                    if (fiveHour != null) FiveHourRing(fiveHour, nowMs)
+                    if (weekly != null) WeeklyBar(weekly, nowMs)
                     if (fiveHour == null && weekly == null && account.lastError == null) {
                         Text(
                             "暂无用量数据",
@@ -320,27 +371,19 @@ fun AccountCard(account: AccountUi, onClick: () -> Unit, modifier: Modifier = Mo
                 AccountType.PAYG -> {
                     val balance = account.balance
                     if (balance != null) {
-                        Row(verticalAlignment = Alignment.Bottom) {
+                        BalanceTotal(balance)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
-                                Fmt.money(balance.currency, balance.total),
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
+                                "${stringResource(R.string.granted_label)} ${Fmt.money(balance.currency, balance.granted)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Spacer(Modifier.width(10.dp))
                             Text(
-                                if (balance.available) "可用" else "不可用",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (balance.available) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(bottom = 4.dp),
+                                "${stringResource(R.string.topped_up_label)} ${Fmt.money(balance.currency, balance.toppedUp)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Text(
-                            "赠送 ${Fmt.money(balance.currency, balance.granted)} · 充值 ${Fmt.money(balance.currency, balance.toppedUp)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     } else if (account.lastError == null) {
                         Text(
                             "暂无余额数据",
@@ -353,12 +396,12 @@ fun AccountCard(account: AccountUi, onClick: () -> Unit, modifier: Modifier = Mo
 
             account.lastRefreshMs?.let {
                 Text(
-                    "${Fmt.relativeTime(nowMs, it)}更新",
+                    stringResource(R.string.updated_fmt, Fmt.relativeTime(nowMs, it)),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } ?: Text(
-                "尚未刷新",
+                stringResource(if (account.lastError == null) R.string.never_refreshed else R.string.no_successful_refresh),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -375,4 +418,35 @@ fun AccountCard(account: AccountUi, onClick: () -> Unit, modifier: Modifier = Mo
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) { body() }
+}
+
+@Composable
+private fun BalanceTotal(balance: Balance) {
+    val amount = remember(balance.currency, balance.total) { Fmt.money(balance.currency, balance.total) }
+    val measurer = rememberTextMeasurer()
+    val typography = MaterialTheme.typography
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val width = constraints.maxWidth
+        // 优先让金额保持完整，最小保留正文大小，极长金额仍可换行。
+        val style = remember(amount, width, measurer, typography) {
+            val headline = typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
+            val title = typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+            when {
+                measurer.measure(amount, headline, softWrap = false).size.width <= width -> headline
+                measurer.measure(amount, title, softWrap = false).size.width <= width -> title
+                else -> typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(amount, style = style, color = MaterialTheme.colorScheme.primary)
+            Text(
+                stringResource(if (balance.available) R.string.available else R.string.unavailable),
+                style = MaterialTheme.typography.labelLarge,
+                color = if (balance.available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+        }
+    }
 }

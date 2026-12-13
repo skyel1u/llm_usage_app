@@ -10,230 +10,106 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.skye.llmusage.R
-import com.skye.llmusage.data.AccountUi
-import com.skye.llmusage.data.db.SnapshotEntity
-import com.skye.llmusage.ui.ChartLegend
-import com.skye.llmusage.ui.HistoryChart
 import com.skye.llmusage.ui.RefreshIcon
-import com.skye.llmusage.ui.UsageHeatmap
-import com.skye.llmusage.ui.niceCeil
-import com.skye.llmusage.ui.theme.tierColor
-import com.skye.llmusage.util.Fmt
 
-/** 趋势 Tab:账户切换 Chip + 用量历史曲线(5 小时% / 周%)与余额 */
 @Composable
-fun TrendScreen(
-    accounts: List<AccountUi>,
-    selectedAccountId: Long?,
-    history: List<SnapshotEntity>,
-    refreshing: Boolean,
+fun TrendRoute(onEdit: (Long) -> Unit) {
+    val vm: TrendViewModel = viewModel()
+    val state by vm.state.collectAsStateWithLifecycle()
+    TrendScreen(state, onSelectAccount = vm::select, onRefresh = vm::refresh, onEdit = onEdit)
+}
+
+@Composable
+internal fun TrendScreen(
+    state: TrendUiState?,
     onSelectAccount: (Long) -> Unit,
     onRefresh: (Long) -> Unit,
     onEdit: (Long) -> Unit,
 ) {
-    if (accounts.isEmpty()) {
-        EmptyTrendState()
+    val content = Modifier.fillMaxSize().statusBarsPadding()
+    if (state == null) {
+        HistoryLoading(content)
+        return
+    }
+    val account = state.selection.account
+    if (account == null) {
+        EmptyTrendState(content)
         return
     }
 
-    val account = accounts.firstOrNull { it.id == selectedAccountId }
-    // 图表点列表只在 history 变化时重算,滚动/重组不重复 mapNotNull
-    val fiveHourPoints = remember(history) {
-        history.mapNotNull { s -> s.fiveHourPct?.let { s.timestamp to it } }
-    }
-    val weeklyPoints = remember(history) {
-        history.mapNotNull { s -> s.weeklyPct?.let { s.timestamp to it } }
-    }
-    val balancePoints = remember(history) {
-        history.mapNotNull { s -> s.balanceTotal?.let { s.timestamp to it.toFloat() } }
-    }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-    ) {
+    Column(content) {
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+            modifier = Modifier.padding(vertical = 8.dp),
         ) {
-            items(accounts, key = { it.id }) { acct ->
+            items(state.selection.accounts, key = { it.id }) { item ->
                 FilterChip(
-                    selected = acct.id == selectedAccountId,
-                    onClick = { onSelectAccount(acct.id) },
-                    label = { Text(acct.name) },
+                    selected = item.id == account.id,
+                    onClick = { onSelectAccount(item.id) },
+                    label = { Text(stringResource(R.string.trend_account_chip_fmt, item.id, item.name)) },
                 )
             }
         }
-        LazyColumn(
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            item {
+        key(account.id) {
+            HistoryContent(
+                account = account,
+                history = state.history,
+                refreshing = state.refreshing,
+                onRefresh = { onRefresh(account.id) },
+                showCalendar = true,
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
+                        Text(account.name, style = MaterialTheme.typography.titleLarge)
                         Text(
-                            account?.name ?: "",
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                        Text(
-                            account?.provider?.displayName ?: "",
+                            accountSite(account),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    RefreshAction(
-                        refreshing = refreshing,
-                        onRefresh = { account?.let { onRefresh(it.id) } },
-                    )
-                    IconButton(onClick = { account?.let { onEdit(it.id) } }) {
-                        Icon(Icons.Rounded.Edit, contentDescription = stringResource(R.string.edit_account))
+                    IconButton(onClick = { onRefresh(account.id) }, enabled = !state.refreshing) {
+                        if (state.refreshing) HistoryLoading(Modifier.size(24.dp))
+                        else RefreshIcon(spinning = false)
                     }
-                }
-            }
-
-            if (history.isNotEmpty()) {
-                item {
-                    TrendCard(title = stringResource(R.string.heatmap_title)) {
-                        UsageHeatmap(snapshots = history)
+                    IconButton(onClick = { onEdit(account.id) }) {
+                        Icon(Icons.Rounded.Edit, stringResource(R.string.edit_account))
                     }
-                }
-            }
-
-            if (fiveHourPoints.isNotEmpty()) {
-                item {
-                    TrendCard(title = stringResource(R.string.five_hour_label)) {
-                        HistoryChart(points = fiveHourPoints)
-                        ChartLegend(
-                            color = tierColor(50f),
-                            label = stringResource(R.string.legend_five_hour),
-                        )
-                    }
-                }
-            }
-            if (weeklyPoints.isNotEmpty()) {
-                item {
-                    TrendCard(title = stringResource(R.string.weekly_label)) {
-                        HistoryChart(points = weeklyPoints)
-                        ChartLegend(
-                            color = tierColor(50f),
-                            label = stringResource(R.string.legend_weekly),
-                        )
-                    }
-                }
-            }
-            if (history.any { it.balanceTotal != null }) {
-                item {
-                    TrendCard(title = stringResource(R.string.balance_history_title)) {
-                        history.lastOrNull { it.balanceTotal != null }?.let {
-                            Text(
-                                Fmt.money(it.balanceCurrency, it.balanceTotal ?: 0.0),
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        Text(
-                            stringResource(R.string.snapshot_count_fmt, history.size),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (balancePoints.size >= 2) {
-                            val currency = history.lastOrNull { it.balanceCurrency != null }?.balanceCurrency
-                            HistoryChart(
-                                points = balancePoints,
-                                yMax = niceCeil(balancePoints.maxOf { it.second }),
-                                formatY = { Fmt.moneyAxis(currency, it.toDouble()) },
-                                tooltip = { t, v ->
-                                    "${Fmt.money(currency, v.toDouble())} · ${Fmt.formatAbsolute(t)}"
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-            if (fiveHourPoints.isEmpty() && weeklyPoints.isEmpty() && history.none { it.balanceTotal != null }) {
-                item {
-                    Text(
-                        stringResource(R.string.history_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
         }
     }
 }
 
-/** 刷新动作:空闲时旋转图标按钮,刷新中切换为 Expressive 多边形变形加载指示器 */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun RefreshAction(refreshing: Boolean, onRefresh: () -> Unit) {
-    if (refreshing) {
-        LoadingIndicator(modifier = Modifier.size(24.dp))
-    } else {
-        IconButton(onClick = onRefresh) {
-            RefreshIcon(spinning = false)
-        }
-    }
-}
-
-/** 趋势图表卡:标题与图表同卡,20dp 圆角贴合 Expressive 形状标度 */
-@Composable
-private fun TrendCard(title: String, content: @Composable () -> Unit) {
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        ),
-    ) {
-        Column(
-            Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            content()
-        }
-    }
-}
-
-@Composable
-private fun EmptyTrendState() {
+private fun EmptyTrendState(modifier: Modifier) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .padding(32.dp),
+        modifier = modifier.verticalScroll(rememberScrollState()).padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            stringResource(R.string.trend_empty_title),
-            style = MaterialTheme.typography.titleMedium,
-        )
+        Text(stringResource(R.string.trend_empty_title), style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
         Text(
             stringResource(R.string.trend_empty_subtitle),

@@ -4,28 +4,29 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.skye.llmusage.LlmUsageApp
-import com.skye.llmusage.data.UsageRepository
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import com.skye.llmusage.data.AccountUi
+import com.skye.llmusage.data.db.SnapshotEntity
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
-class DetailViewModel(app: Application) : AndroidViewModel(app) {
-    private val repo: UsageRepository = (app as LlmUsageApp).repository
+/** 等账户和全部历史都读完再发布，确保删除确认里的数量包含旧类型的快照。 */
+internal data class DetailUiState(
+    val account: AccountUi?,
+    val history: List<SnapshotEntity>,
+    val refreshing: Boolean,
+)
 
-    private val _refreshing = MutableStateFlow(false)
-    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+internal class DetailViewModel(app: Application) : AndroidViewModel(app) {
+    private val repo = (app as LlmUsageApp).repository
 
-    fun account(id: Long) = repo.observeAccount(id)
-    fun history(id: Long) = repo.observeHistory(id)
+    fun state(id: Long) = combine(
+        repo.observeAccount(id), repo.observeHistory(id), repo.refreshingIds,
+    ) { account, history, refreshing ->
+        DetailUiState(account, history, id in refreshing)
+    }
 
     fun refresh(id: Long) {
-        if (_refreshing.value) return
-        viewModelScope.launch {
-            _refreshing.value = true
-            repo.refresh(id, force = true)
-            _refreshing.value = false
-        }
+        viewModelScope.launch { repo.refresh(id) }
     }
 
     fun delete(id: Long, onDone: () -> Unit) {

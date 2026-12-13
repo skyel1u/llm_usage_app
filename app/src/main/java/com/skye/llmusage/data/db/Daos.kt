@@ -3,7 +3,6 @@ package com.skye.llmusage.data.db
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
-import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -17,8 +16,15 @@ interface AccountDao {
     @Query("SELECT * FROM accounts WHERE id = :id")
     suspend fun get(id: Long): AccountEntity?
 
-    @Upsert
-    suspend fun upsert(account: AccountEntity): Long
+    @Insert
+    suspend fun insert(account: AccountEntity): Long
+
+    // 只改可编辑字段。更换提供商要另建账户，避免旧快照改变归属。
+    @Query("UPDATE accounts SET name = :name, apiKey = :apiKey WHERE id = :id AND provider = :provider")
+    suspend fun edit(id: Long, provider: String, name: String, apiKey: String): Int
+
+    @Query("UPDATE accounts SET lastRefreshMs = NULL, lastError = NULL")
+    suspend fun resetRefreshState()
 
     @Query("UPDATE accounts SET lastRefreshMs = :ts, lastError = NULL WHERE id = :id")
     suspend fun markRefreshed(id: Long, ts: Long)
@@ -43,8 +49,8 @@ interface SnapshotDao {
     @Query("SELECT * FROM snapshots WHERE accountId = :accountId ORDER BY timestamp")
     fun observeFor(accountId: Long): Flow<List<SnapshotEntity>>
 
-    @Query("SELECT * FROM snapshots ORDER BY timestamp")
-    fun observeAll(): Flow<List<SnapshotEntity>>
+    @Query("SELECT * FROM snapshots WHERE accountId = :accountId ORDER BY id DESC LIMIT 1")
+    fun observeLatestFor(accountId: Long): Flow<SnapshotEntity?>
 
     @Query("DELETE FROM snapshots")
     suspend fun clearAll()

@@ -3,13 +3,46 @@ package com.skye.llmusage
 import com.skye.llmusage.data.api.KimiCodingApi
 import com.skye.llmusage.data.api.KimiCodingApi.UsageDetail
 import com.skye.llmusage.data.api.KimiCodingApi.UsageResponse
+import com.skye.llmusage.data.api.UsageException
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class KimiCodingParseTest {
+
+    @Test
+    fun `missing or invalid quotas cannot become full usage`() {
+        for (body in listOf(
+            "{}",
+            """{"usage":{}}""",
+            """{"limits":[{"detail":{"limit":100}}]}""",
+            """{"usage":{"limit":"Infinity","remaining":10}}""",
+            """{"usage":{"limit":100,"remaining":-10}}""",
+        )) {
+            assertThrows(UsageException::class.java) { KimiCodingApi.parseResponse(body) }
+        }
+        val empty = KimiCodingApi.parseResponse("""{"limits":[],"usage":{"limit":0,"remaining":0}}""")
+        assertNull(empty.fiveHour)
+        assertNull(empty.weekly)
+    }
+
+    @Test
+    fun `weekly zero remaining survives missing and invalid short window readings`() {
+        for (remaining in listOf("null", "-10", "\"NaN\"", "\"Infinity\"", "\"invalid\"")) {
+            val usage = KimiCodingApi.parseResponse(
+                """{"limits":[{"detail":{"limit":100,"remaining":$remaining}}],
+                    "usage":{"limit":"100","remaining":"0"}}""",
+            )
+            assertNull(usage.fiveHour)
+            assertEquals(100f, usage.weekly?.pct)
+        }
+        val weekly = KimiCodingApi.parseResponse("""{"usage":{"limit":100,"remaining":100}}""")
+        assertNull(weekly.fiveHour)
+        assertEquals(0f, weekly.weekly?.pct)
+    }
 
     private fun detail(limit: Number?, remaining: Number?, reset: Any? = null) = UsageDetail(
         limit = limit?.let { JsonPrimitive(it.toDouble()) },

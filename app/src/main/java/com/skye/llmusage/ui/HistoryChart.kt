@@ -5,12 +5,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,26 +22,36 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.PointMode
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.skye.llmusage.R
 import com.skye.llmusage.util.Fmt
-import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 /** 轴上限:向上取整到 1/2/5/10 × 10^k,保证中位刻度落在可读数值上 */
@@ -55,10 +69,27 @@ internal fun niceCeil(v: Float): Float {
     return (step * base).coerceAtLeast(base)
 }
 
-/**
- * 数值历史曲线:y 轴顶/中/底三档刻度标签 + x 轴首尾时间 + 点按/拖动查看数值。
- * points 为 (timestampMs, value) 列表;yMax 默认百分比量程,余额等金额量程由调用方传入。
- */
+/** 按时间升序二分查找。先减去首点时间，避免毫秒时间戳转为 Float 时丢失精度。 */
+internal fun nearestHistoryPoint(points: List<Pair<Long, Float>>, fraction: Double): Int {
+    val start = points.first().first
+    val span = points.last().first - start
+    if (fraction <= 0.0) return 0
+    if (fraction >= 1.0) return points.lastIndex
+    if (span == 0L) return (fraction * points.lastIndex).roundToInt()
+
+    val target = fraction * span
+    var left = 0
+    var right = points.lastIndex
+    while (right - left > 1) {
+        val mid = (left + right) / 2
+        if (points[mid].first - start < target) left = mid else right = mid
+    }
+    val leftDistance = target - (points[left].first - start)
+    val rightDistance = (points[right].first - start) - target
+    return if (leftDistance <= rightDistance) left else right
+}
+
+/** points 按时间升序排列。百分比与余额共用同一个采样点读数和时间轴。 */
 @Composable
 fun HistoryChart(
     points: List<Pair<Long, Float>>,
@@ -68,122 +99,184 @@ fun HistoryChart(
     formatY: (Float) -> String = { "${it.roundToInt()}%" },
     tooltip: (Long, Float) -> String = { t, v -> "${Fmt.pct(v)} · ${Fmt.formatAbsolute(t)}" },
 ) {
+    val primary = MaterialTheme.colorScheme.primary
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     if (points.size < 2) {
-        Spacer(modifier.fillMaxWidth().height(height))
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            points.singleOrNull()?.let { (time, value) ->
+                Text(tooltip(time, value), style = MaterialTheme.typography.titleMedium, color = primary)
+            }
+            Text(
+                stringResource(if (points.isEmpty()) R.string.history_empty else R.string.history_chart_single),
+                style = MaterialTheme.typography.bodyMedium,
+                color = labelColor,
+            )
+        }
         return
     }
 
-    val primary = MaterialTheme.colorScheme.primary
     val gridColor = MaterialTheme.colorScheme.outlineVariant
-    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val onPrimary = MaterialTheme.colorScheme.onPrimary
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = TextStyle(fontSize = 10.sp, color = labelColor)
-    val tipStyle = TextStyle(fontSize = 11.sp, color = onPrimary)
-
-    val tMin = points.first().first
-    val tMax = max(points.last().first, tMin + 1)
-    var selected by remember(points) { mutableStateOf<Int?>(null) }
-
-    // 指针坐标 → 最近数据点:x 反演时间,再找最近时间戳(在组合期把 Dp 定准,避免手势 lambda 重建)
-    val density = LocalDensity.current
-    val leftPadPx = with(density) { AxisLeftPad.toPx() }
-    val rightPadPx = with(density) { AxisRightPad.toPx() }
-    val indexAt: (Float, Float) -> Int? = { xPx, wPx ->
-        val plotW = wPx - leftPadPx - rightPadPx
-        if (plotW <= 0f) {
-            null
-        } else {
-            val frac = ((xPx - leftPadPx) / plotW).coerceIn(0f, 1f)
-            val t = tMin + frac * (tMax - tMin)
-            points.indices.minByOrNull { abs(points[it].first - t) }
-        }
-    }
-
-    Canvas(
-        modifier
-            .fillMaxWidth()
-            .height(height)
-            .pointerInput(points) {
-                detectTapGestures { pos -> selected = indexAt(pos.x, size.width.toFloat()) }
+    val start = points.first().first
+    val end = points.last().first
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val width = constraints.maxWidth
+        val density = LocalDensity.current
+        with(density) {
+            val gap = 4.dp.toPx()
+            val right = width - 6.dp.toPx()
+            // 大额刻度最多占一半宽度，换行时同步增加网格间距。
+            val yTicks = List(3) { i ->
+                textMeasurer.measure(
+                    formatY(yMax * (1f - i / 2f)), labelStyle,
+                    constraints = Constraints(maxWidth = width / 2),
+                )
             }
-            .pointerInput(points) {
-                detectHorizontalDragGestures { change, _ ->
-                    change.consume()
-                    selected = indexAt(change.position.x, size.width.toFloat())
+            val left = yTicks.maxOf { it.size.width } + 8.dp.toPx()
+            val tickHeight = yTicks.maxOf { it.size.height }
+            val top = maxOf(10.dp.toPx(), tickHeight / 2f)
+            val timeLimits = Constraints(maxWidth = ((right - gap) / 2).toInt().coerceAtLeast(0))
+            val firstTime = textMeasurer.measure(Fmt.axisTime(start), labelStyle, constraints = timeLimits)
+            val lastTime = textMeasurer.measure(Fmt.axisTime(end), labelStyle, constraints = timeLimits)
+            val lastTimeX = right - lastTime.size.width
+            val firstTimeX = minOf(left, lastTimeX - gap - firstTime.size.width)
+            val timeHeight = maxOf(firstTime.size.height, lastTime.size.height)
+            val bottomPad = tickHeight / 2f + gap + timeHeight
+            val bottom = maxOf(height.toPx() - bottomPad, top + 2 * (tickHeight + gap))
+            val plot = Rect(left, top, right, bottom)
+            if (plot.width <= 0f) return@with
+
+            // 同一毫秒内的全部采样按序等距排列，保证每条都能选中。
+            val positions = remember(points, plot, yMax) {
+                List(points.size) { i ->
+                    val (t, v) = points[i]
+                    val fraction = if (start == end) {
+                        i.toDouble() / points.lastIndex
+                    } else {
+                        (t - start).toDouble() / (end - start)
+                    }
+                    Offset(
+                        plot.left + plot.width * fraction.toFloat(),
+                        plot.bottom - plot.height * (v / yMax).coerceIn(0f, 1f),
+                    )
                 }
-            },
-    ) {
-        val w = size.width
-        val h = size.height
-        val leftPad = leftPadPx
-        val rightPad = rightPadPx
-        val topPad = TopPad.toPx()
-        val bottomPad = BottomPad.toPx()
-        val plotW = w - leftPad - rightPad
-        val plotH = h - topPad - bottomPad
-        if (plotW <= 0f || plotH <= 0f) return@Canvas
-        val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 8f))
+            }
+            val chartHeight = (bottom + bottomPad).toDp()
+            val dash = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 8f)) }
 
-        fun px(t: Long) = leftPad + plotW * (t - tMin) / (tMax - tMin)
-        fun py(v: Float) = topPad + plotH * (1f - v.coerceIn(0f, yMax) / yMax)
+            // 拖动只更新选中层，不重绘整条曲线和刻度。
+            Canvas(Modifier.fillMaxWidth().height(chartHeight).graphicsLayer()) {
+                yTicks.forEachIndexed { i, label ->
+                    val y = top + plot.height * i / 2f
+                    val x = left - 8.dp.toPx() - label.size.width
+                    drawLine(gridColor, Offset(left, y), Offset(right, y), pathEffect = dash)
+                    drawText(label, topLeft = Offset(x, y - label.size.height / 2f))
+                }
+                val timeY = size.height - timeHeight
+                drawText(firstTime, topLeft = Offset(firstTimeX, timeY))
+                drawText(lastTime, topLeft = Offset(lastTimeX, timeY))
 
-        // 网格线 + y 轴刻度标签(顶/中/底),标签右对齐贴轴线左侧
-        listOf(1f, 0.5f, 0f).forEach { frac ->
-            val y = topPad + plotH * (1f - frac)
-            drawLine(gridColor, Offset(leftPad, y), Offset(w - rightPad, y), pathEffect = dash)
-            val label = textMeasurer.measure(formatY(yMax * frac), labelStyle)
-            drawText(label, topLeft = Offset(leftPad - 4.dp.toPx() - label.size.width, y - label.size.height / 2f))
-        }
-
-        // x 轴首尾时间标签
-        val xStart = textMeasurer.measure(Fmt.axisTime(tMin), labelStyle)
-        drawText(xStart, topLeft = Offset(leftPad, h - xStart.size.height.toFloat()))
-        val xEnd = textMeasurer.measure(Fmt.axisTime(tMax), labelStyle)
-        drawText(xEnd, topLeft = Offset(w - rightPad - xEnd.size.width, h - xEnd.size.height.toFloat()))
-
-        // 折线 + 数据点
-        val path = Path()
-        points.forEachIndexed { i, (t, v) ->
-            val x = px(t)
-            val y = py(v)
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        drawPath(path, primary, style = Stroke(width = 2.5.dp.toPx()))
-        points.forEachIndexed { i, (t, v) ->
-            if (i != selected) drawCircle(primary, radius = 3.dp.toPx(), center = Offset(px(t), py(v)))
-        }
-
-        // 选中点:竖直参考线 + 高亮点 + 气泡数值
-        selected?.let { idx ->
-            val (t, v) = points[idx]
-            val cx = px(t)
-            val cy = py(v)
-            drawLine(primary.copy(alpha = 0.4f), Offset(cx, topPad), Offset(cx, topPad + plotH), pathEffect = dash)
-            drawCircle(primary, radius = 5.dp.toPx(), center = Offset(cx, cy))
-            drawCircle(Color.White, radius = 2.dp.toPx(), center = Offset(cx, cy))
-
-            val tip = textMeasurer.measure(tooltip(t, v), tipStyle)
-            val padH = 6.dp.toPx()
-            val padV = 4.dp.toPx()
-            val bx = (cx - tip.size.width / 2f).coerceIn(leftPad, max(leftPad, w - rightPad - tip.size.width))
-            val by = (cy - tip.size.height - 10.dp.toPx()).coerceAtLeast(0f)
-            drawRoundRect(
-                color = primary,
-                topLeft = Offset(bx - padH, by - padV),
-                size = Size(tip.size.width + 2 * padH, tip.size.height + 2 * padV),
-                cornerRadius = CornerRadius(6.dp.toPx()),
-            )
-            drawText(tip, topLeft = Offset(bx, by))
+                val line = Path().apply {
+                    moveTo(positions.first().x, positions.first().y)
+                    for (i in 1..positions.lastIndex) lineTo(positions[i].x, positions[i].y)
+                }
+                drawPath(line, primary, style = Stroke(width = 2.5.dp.toPx()))
+                drawPoints(positions, PointMode.Points, primary, 6.dp.toPx(), cap = StrokeCap.Round)
+            }
+            HistorySelection(points, positions, plot, chartHeight, dash, tooltip)
         }
     }
 }
 
-/** 轴留白:左放下刻度文本,底放时间标签,顶部给气泡留空间 */
-private val AxisLeftPad = 34.dp
-private val AxisRightPad = 6.dp
-private val TopPad = 10.dp
-private val BottomPad = 16.dp
+@Composable
+private fun HistorySelection(
+    points: List<Pair<Long, Float>>,
+    positions: List<Offset>,
+    plot: Rect,
+    height: Dp,
+    dash: PathEffect,
+    tooltip: (Long, Float) -> String,
+) {
+    var selected by remember(points) { mutableStateOf<Int?>(null) }
+    val current = selected ?: points.lastIndex
+    val readout = tooltip(points[current].first, points[current].second)
+    val summary = stringResource(R.string.history_chart_summary, points.size)
+    val reading = stringResource(R.string.history_chart_reading, current + 1, readout)
+    val previous = stringResource(R.string.history_chart_previous)
+    val next = stringResource(R.string.history_chart_next)
+    val chartModifier = Modifier.fillMaxWidth().clearAndSetSemantics {
+        contentDescription = summary
+        stateDescription = reading
+        customActions = buildList {
+            if (current > 0) add(CustomAccessibilityAction(previous) {
+                selected = current - 1
+                true
+            })
+            if (current < points.lastIndex) add(CustomAccessibilityAction(next) {
+                selected = current + 1
+                true
+            })
+        }
+    }
+    fun select(x: Float) {
+        selected = nearestHistoryPoint(points, (x - plot.left).toDouble() / plot.width)
+    }
+
+    val primary = MaterialTheme.colorScheme.primary
+    val onPrimary = MaterialTheme.colorScheme.onPrimary
+    val tipStyle = TextStyle(fontSize = 11.sp, color = onPrimary)
+    val tip = selected?.let { rememberTextMeasurer().measure(readout, tipStyle) }
+    val tipFits = with(LocalDensity.current) {
+        tip != null && tip.size.width + 12.dp.toPx() <= plot.width &&
+            tip.size.height + 16.dp.toPx() <= plot.height / 2f
+    }
+    Column(chartModifier) {
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .height(height)
+                .pointerInput(points, plot) {
+                    detectTapGestures { select(it.x) }
+                }
+                .pointerInput(points, plot) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        select(change.position.x)
+                    }
+                },
+        ) {
+            if (tip == null) return@Canvas
+            val point = positions[current]
+            drawLine(
+                primary.copy(alpha = 0.4f),
+                Offset(point.x, plot.top),
+                Offset(point.x, plot.bottom),
+                pathEffect = dash,
+            )
+            drawCircle(primary, 5.dp.toPx(), point)
+            drawCircle(onPrimary, 2.dp.toPx(), point)
+            if (tipFits) {
+                val w = tip.size.width + 12.dp.toPx()
+                val h = tip.size.height + 8.dp.toPx()
+                val x = plot.left + (point.x - plot.left - w / 2f).coerceIn(0f, plot.width - w)
+                val y = if (point.y < plot.center.y) point.y + 8.dp.toPx() else point.y - 8.dp.toPx() - h
+                drawRoundRect(primary, Offset(x, y), Size(w, h), CornerRadius(6.dp.toPx()))
+                drawText(tip, topLeft = Offset(x + 6.dp.toPx(), y + 4.dp.toPx()))
+            }
+        }
+        // 气泡放不下时在图下完整换行，避免裁切或遮挡轴标签。
+        if (tip != null && !tipFits) {
+            Text(
+                readout,
+                modifier = Modifier.padding(top = 6.dp)
+                    .background(primary, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                style = tipStyle,
+            )
+        }
+    }
+}
 
 @Composable
 fun ChartLegend(color: Color, label: String) {

@@ -20,7 +20,7 @@ class LlmUsageApp : Application() {
     override fun onCreate() {
         super.onCreate()
         val db = AppDatabase.build(this)
-        repository = UsageRepository(db.accountDao(), db.snapshotDao(), appScope)
+        repository = UsageRepository(db, appScope)
         settingsRepository = SettingsRepository(this)
     }
 }

@@ -19,6 +19,7 @@ android {
         targetSdk = 36
         versionCode = 9
         versionName = "2.0.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // 固定 release 签名:本地读仓库根 keystore.properties(gitignore),
     // CI 由 Secrets 生成同名文件;两边同一把 key,覆盖安装不再签名冲突。
@@ -100,4 +101,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

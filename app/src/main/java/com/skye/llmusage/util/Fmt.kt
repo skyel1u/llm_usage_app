@@ -18,7 +18,7 @@ object Fmt {
         val diff = nowMs - pastMs
         return when {
             diff < 45_000L -> "刚刚"
-            diff < 55 * 60_000L -> "${(diff / 60_000L).coerceAtLeast(1)} 分钟前"
+            diff < 3_600_000L -> "${(diff / 60_000L).coerceAtLeast(1)} 分钟前"
             diff < 22 * 3_600_000L -> "${diff / 3_600_000L} 小时前"
             else -> formatAbsolute(pastMs)
         }
@@ -36,10 +36,10 @@ object Fmt {
         return fmt.format(t)
     }
 
-    /** 距重置:Xd Xh / Xh Ym / Xm / 即将重置 */
+    /** 重置点前不足一分钟才显示“即将重置”，到期后旧快照需重新查询。 */
     fun remaining(nowMs: Long, resetMs: Long): String {
         val d = resetMs - nowMs
-        if (d <= 0) return "即将重置"
+        if (d <= 0) return "已到重置时间，待刷新"
         val dur = Duration.ofMillis(d)
         val days = dur.toDays()
         val hours = dur.toHours() % 24
@@ -60,14 +60,14 @@ object Fmt {
         else money(currency, v)
 
     private fun currencyPrefix(currency: String?) = when (currency?.uppercase()) {
-        "CNY", null -> "¥"
+        "CNY" -> "¥"
         "USD" -> "$"
         else -> ""
     }
 
     private fun currencySuffix(currency: String?) = when (currency?.uppercase()) {
-        "CNY", "USD", null -> ""
-        else -> " $currency"
+        "CNY", "USD" -> ""
+        else -> if (currency.isNullOrBlank()) " 币种未知" else " $currency"
     }
 
     private fun fmt2(v: Double) = String.format(Locale.ROOT, "%.2f", v)
